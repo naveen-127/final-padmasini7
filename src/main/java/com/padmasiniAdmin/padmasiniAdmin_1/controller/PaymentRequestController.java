@@ -45,7 +45,8 @@ public class PaymentRequestController {
         public String planName;
         public String period;
         public Integer months;
-        public BigDecimal amount;       // rupees, GST included
+        public BigDecimal amount;       // rupees collected now, GST included
+        public BigDecimal planTotal;    // rupees, total plan amount (optional)
     }
 
     @GetMapping
@@ -57,7 +58,7 @@ public class PaymentRequestController {
     public ResponseEntity<?> create(@RequestBody CreateReq r) {
         try {
             return ResponseEntity.ok(service.create(r.customerName, r.email, r.mobile,
-                    r.planName, r.period, r.months, r.amount));
+                    r.planName, r.period, r.months, r.amount, r.planTotal));
         } catch (Exception e) {
             return fail(HttpStatus.BAD_REQUEST, e);
         }

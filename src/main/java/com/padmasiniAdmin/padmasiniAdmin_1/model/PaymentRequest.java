@@ -28,7 +28,8 @@ public class PaymentRequest {
     public String planName;             // e.g. "NEET 2027"
     public String period;               // Monthly / Quarterly / Half Yearly / Yearly / "2 months"
     public Integer months;              // 1, 3, 6, 12 ...
-    public long amountPaise;            // total amount in paise (GST included)
+    public long amountPaise;            // amount collected by THIS payment in paise (GST included)
+    public long planTotalPaise;         // total plan amount in paise (0 = not given, old records)
 
     // razorpay
     @Indexed

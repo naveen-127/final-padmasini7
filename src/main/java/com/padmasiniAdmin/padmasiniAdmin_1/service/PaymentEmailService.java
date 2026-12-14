@@ -32,10 +32,22 @@ public class PaymentEmailService {
         return BigDecimal.valueOf(paise).movePointLeft(2).setScale(2).toPlainString();
     }
 
+    private static String row(String label, String value) {
+        return "<tr><td style=\"padding:4px 16px 4px 0;color:#666\">" + label
+                + "</td><td><b>" + value + "</b></td></tr>";
+    }
+
     /** "Payment Successful!" mail with the invoice PDF attached. */
-    public void sendInvoice(PaymentRequest p, byte[] pdf, String fileName) throws Exception {
+    public void sendInvoice(PaymentRequest p, byte[] pdf, String fileName, long duePaise) throws Exception {
         String name = HtmlUtils.htmlEscape(p.customerName);
         String plan = HtmlUtils.htmlEscape(p.planName);
+
+        // plan total + balance rows (only for requests that have a plan total)
+        String extra = "";
+        if (p.planTotalPaise > 0) {
+            extra = row("Total plan amount", "Rs. " + rupees(p.planTotalPaise))
+                  + row("Balance due", duePaise > 0 ? "Rs. " + rupees(duePaise) : "Rs. 0.00 (fully paid)");
+        }
 
         String html = """
                 <div style="font-family:Arial,sans-serif;font-size:15px;color:#222;max-width:560px">
@@ -47,6 +59,7 @@ public class PaymentEmailService {
                     <tr><td style="padding:4px 16px 4px 0;color:#666">Amount paid</td><td><b>Rs. %s</b></td></tr>
                     <tr><td style="padding:4px 16px 4px 0;color:#666">Payment ID</td><td><b>%s</b></td></tr>
                     <tr><td style="padding:4px 16px 4px 0;color:#666">Invoice No</td><td><b>%s</b></td></tr>
+                    %s
                   </table>
                   <p>Our team will share your login credentials shortly.</p>
                   <p>Regards,<br>%s</p>
@@ -54,6 +67,7 @@ public class PaymentEmailService {
                 """.formatted(name, plan, rupees(p.amountPaise),
                 HtmlUtils.htmlEscape(String.valueOf(p.paymentId)),
                 HtmlUtils.htmlEscape(String.valueOf(p.invoiceNo)),
+                extra,
                 HtmlUtils.htmlEscape(companyName));
 
         MimeMessage msg = mailSender.createMimeMessage();

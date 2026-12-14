@@ -14,4 +14,7 @@ public interface PaymentRequestRepository extends MongoRepository<PaymentRequest
     Optional<PaymentRequest> findByPaymentId(String paymentId);
 
     List<PaymentRequest> findAllByOrderByCreatedAtDesc();
+
+    // earlier / other payments of the same client for the same plan (used for the balance due)
+    List<PaymentRequest> findByEmailIgnoreCaseAndPlanNameIgnoreCaseAndStatus(String email, String planName, String status);
 }

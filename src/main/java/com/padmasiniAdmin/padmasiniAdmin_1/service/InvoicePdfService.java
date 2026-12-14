@@ -50,7 +50,7 @@ public class InvoicePdfService {
     @Value("${app.gst.percent:18}")
     private int gstPercent;
 
-    public byte[] generate(PaymentRequest p) throws Exception {
+    public byte[] generate(PaymentRequest p, long paidBeforePaise) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         Document doc = new Document(PageSize.A4, 40, 40, 40, 40);
         PdfWriter.getInstance(doc, out);
@@ -150,6 +150,32 @@ public class InvoicePdfService {
                 Element.ALIGN_RIGHT, Rectangle.TOP, null));
         items.addCell(cell("Rs. " + money(total), bold, Element.ALIGN_RIGHT, Rectangle.TOP, null));
         doc.add(items);
+
+        // ── Plan payment summary: total plan, paid, balance due ─────────────
+        if (p.planTotalPaise > 0) {
+            BigDecimal planTotal = BigDecimal.valueOf(p.planTotalPaise).movePointLeft(2);
+            BigDecimal before = BigDecimal.valueOf(paidBeforePaise).movePointLeft(2);
+            BigDecimal due = planTotal.subtract(before).subtract(total).max(BigDecimal.ZERO);
+
+            doc.add(gap(18));
+            doc.add(new Paragraph("Plan Payment Summary", bold));
+
+            PdfPTable sum = new PdfPTable(new float[] { 4f, 1.4f });
+            sum.setWidthPercentage(100);
+            int line = Rectangle.BOTTOM;
+            sum.addCell(cell("Total plan amount (Inc. GST)", normal, Element.ALIGN_LEFT, line, null));
+            sum.addCell(cell("Rs. " + money(planTotal), normal, Element.ALIGN_RIGHT, line, null));
+            if (before.signum() > 0) {
+                sum.addCell(cell("Previously paid", normal, Element.ALIGN_LEFT, line, null));
+                sum.addCell(cell("Rs. " + money(before), normal, Element.ALIGN_RIGHT, line, null));
+            }
+            sum.addCell(cell("Paid with this invoice", normal, Element.ALIGN_LEFT, line, null));
+            sum.addCell(cell("Rs. " + money(total), normal, Element.ALIGN_RIGHT, line, null));
+            sum.addCell(cell(due.signum() > 0 ? "Balance due" : "Balance due (plan fully paid)", bold,
+                    Element.ALIGN_LEFT, Rectangle.NO_BORDER, headBg));
+            sum.addCell(cell("Rs. " + money(due), bold, Element.ALIGN_RIGHT, Rectangle.NO_BORDER, headBg));
+            doc.add(sum);
+        }
 
         // ── Footer ─────────────────────────────────────────────────────────
         doc.add(gap(40));

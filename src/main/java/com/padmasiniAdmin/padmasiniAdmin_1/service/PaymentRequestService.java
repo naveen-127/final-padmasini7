@@ -50,13 +50,25 @@ public class PaymentRequestService {
 
     // ── Create the Razorpay Payment Link ────────────────────────────────────
     public PaymentRequest create(String name, String email, String mobile, String planName,
-                                 String period, Integer months, BigDecimal amount) {
+                                 String period, Integer months, BigDecimal amount, BigDecimal planTotal) {
         if (blank(name)) throw new IllegalArgumentException("Client name is required");
         if (blank(email) || !email.contains("@")) throw new IllegalArgumentException("A valid client email is required");
         if (blank(planName)) throw new IllegalArgumentException("Plan name is required");
         if (amount == null || amount.compareTo(BigDecimal.ONE) < 0) throw new IllegalArgumentException("Amount must be at least Rs. 1");
 
         long paise = amount.movePointRight(2).setScale(0, RoundingMode.HALF_UP).longValueExact();
+
+        // what this client already paid for the same plan, and the total plan amount
+        long paidAlready = repo.findByEmailIgnoreCaseAndPlanNameIgnoreCaseAndStatus(email.trim(), planName.trim(), "PAID")
+                .stream().mapToLong(o -> o.amountPaise).sum();
+        long planTotalPaise = paidAlready + paise;                    // no total given -> this payment completes the plan
+        if (planTotal != null && planTotal.signum() > 0) {
+            planTotalPaise = planTotal.movePointRight(2).setScale(0, RoundingMode.HALF_UP).longValueExact();
+            if (planTotalPaise < paidAlready + paise) {
+                throw new IllegalArgumentException(
+                        "Total plan amount cannot be less than the amount already paid plus this payment");
+            }
+        }
         String periodLabel = blank(period) ? "Custom" : period;
         String ref = "PR" + UUID.randomUUID().toString().replace("-", "").substring(0, 14);
 
@@ -89,6 +101,7 @@ public class PaymentRequestService {
         p.period = periodLabel;
         p.months = months;
         p.amountPaise = paise;
+        p.planTotalPaise = planTotalPaise;
         p.paymentLinkId = String.valueOf(res.get("id"));
         p.shortUrl = String.valueOf(res.get("short_url"));
         p.status = "CREATED";
@@ -207,8 +220,9 @@ public class PaymentRequestService {
 
     private void sendInvoice(PaymentRequest p) {
         try {
-            byte[] bytes = pdf.generate(p);
-            mail.sendInvoice(p, bytes, fileName(p));
+            long before = paidBefore(p);
+            byte[] bytes = pdf.generate(p, before);
+            mail.sendInvoice(p, bytes, fileName(p), dueAfter(p, before));
             p.emailSent = true;
             p.emailError = null;
         } catch (Exception e) {
@@ -222,7 +236,7 @@ public class PaymentRequestService {
     public byte[] invoicePdf(String id) throws Exception {
         PaymentRequest p = get(id);
         if (!"PAID".equals(p.status)) throw new IllegalStateException("Invoice is available only after payment");
-        return pdf.generate(p);
+        return pdf.generate(p, paidBefore(p));
     }
 
     public String fileName(PaymentRequest p) {
@@ -237,6 +251,19 @@ public class PaymentRequestService {
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────
+    // paid for the same client + plan BEFORE this payment (so every invoice shows its own balance)
+    private long paidBefore(PaymentRequest p) {
+        return repo.findByEmailIgnoreCaseAndPlanNameIgnoreCaseAndStatus(p.email, p.planName, "PAID").stream()
+                .filter(o -> o.id != null && !o.id.equals(p.id)
+                        && o.paidAt != null && p.paidAt != null && o.paidAt.isBefore(p.paidAt))
+                .mapToLong(o -> o.amountPaise).sum();
+    }
+
+    // balance left after this payment; -1 = old record without a plan total
+    private long dueAfter(PaymentRequest p, long before) {
+        return p.planTotalPaise > 0 ? Math.max(0, p.planTotalPaise - before - p.amountPaise) : -1;
+    }
+
     private PaymentRequest setStatusIfOpen(PaymentRequest p, String status) {
         if ("CREATED".equals(p.status)) {
             p.status = status;
