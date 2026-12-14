@@ -1,6 +1,7 @@
 package com.padmasiniAdmin.padmasiniAdmin_1.manageUser;
 
 import java.text.SimpleDateFormat;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
@@ -220,6 +221,10 @@ public class UserController {
                     studentData.put("id", idStr);
                 }
 
+                // when the student was added (used by the 24h delete rule in the frontend)
+                Instant createdInstant = createdAtOf(doc);
+                if (createdInstant != null) studentData.put("createdAt", createdInstant.toString());
+
                 String firstname = doc.getString("firstname") != null ? doc.getString("firstname") : "";
                 String lastname = doc.getString("lastname") != null ? doc.getString("lastname") : "";
                 studentData.put("firstname", doc.getString("firstname"));
@@ -275,8 +280,33 @@ public class UserController {
                 if (doc.containsKey("severity")) studentData.put("severity", doc.getString("severity"));
                 if (doc.containsKey("_class")) studentData.put("_class", doc.getString("_class"));
 
-                studentData.put("paymentHistory",
-                        doc.containsKey("paymentHistory") ? doc.get("paymentHistory") : new ArrayList<>());
+                Object paymentHistory = doc.containsKey("paymentHistory") ? doc.get("paymentHistory") : new ArrayList<>();
+                studentData.put("paymentHistory", paymentHistory);
+
+                // ── enrollments, trial / freeze fields ──
+                Object enrolled = doc.containsKey("enrolledCourses") ? doc.get("enrolledCourses") : new ArrayList<>();
+                studentData.put("enrolledCourses", enrolled);
+                if (doc.get("activeCourseId") instanceof String) studentData.put("activeCourseId", doc.getString("activeCourseId"));
+
+                String trialEndsAt = doc.get("trialEndsAt") instanceof String ? doc.getString("trialEndsAt") : null;
+                if (trialEndsAt != null && !trialEndsAt.isEmpty()) studentData.put("trialEndsAt", trialEndsAt);
+                if (doc.get("trial") != null) studentData.put("trial", doc.get("trial"));
+                if (doc.get("subscriptionBlocked") != null) studentData.put("subscriptionBlocked", doc.get("subscriptionBlocked"));
+
+                // ── total amount paid = sum of payment history (fallback: enrollment / root amount) ──
+                double totalPaid = 0;
+                if (paymentHistory instanceof List) {
+                    for (Object p : (List<Object>) paymentHistory) {
+                        if (p instanceof Document) totalPaid += toAmount(((Document) p).get("amountPaid"));
+                    }
+                }
+                if (totalPaid == 0 && enrolled instanceof List) {
+                    for (Object e : (List<Object>) enrolled) {
+                        if (e instanceof Document) totalPaid += toAmount(((Document) e).get("amountPaid"));
+                    }
+                }
+                if (totalPaid == 0) totalPaid = toAmount(doc.get("amountPaid"));
+                studentData.put("totalPaid", totalPaid);
 
                 Map<String, Object> access = new HashMap<>();
                 String coursetype = doc.getString("coursetype");
@@ -288,16 +318,48 @@ public class UserController {
                 access.put("standards", doc.get("selectedStandard") != null ? doc.get("selectedStandard") : new ArrayList<>());
                 studentData.put("access", access);
 
+                long day = 1000L * 60 * 60 * 24;
+
+                // ── a RUNNING trial decides the status (subscription is frozen).
+                //    Once the trial is over, fall through: the paid plan dates take over,
+                //    so a student who already paid becomes "active" automatically. ──
+                if (trialEndsAt != null && !trialEndsAt.isEmpty()) {
+                    try {
+                        long left = Instant.parse(trialEndsAt).toEpochMilli() - System.currentTimeMillis();
+                        if (left > 0) {
+                            studentData.put("status", "trial");
+                            studentData.put("daysRemaining", (left + day - 1) / day);
+                            studentList.add(studentData);
+                            continue;
+                        }
+                    } catch (Exception ignored) {
+                        // bad date -> ignore the trial and use the plan dates below
+                    }
+                }
+
+                // ── dates: use the active enrollment when the root dates are missing ──
                 String startDateStr = doc.getString("startDate");
                 String endDateStr = doc.getString("endDate");
+                if ((endDateStr == null || endDateStr.isEmpty()) && enrolled instanceof List) {
+                    String activeId = doc.getString("activeCourseId");
+                    for (Object e : (List<Object>) enrolled) {
+                        if (!(e instanceof Document)) continue;
+                        Document en = (Document) e;
+                        if (activeId == null || activeId.equals(en.getString("enrollmentId"))) {
+                            startDateStr = en.getString("startDate");
+                            endDateStr = en.getString("endDate");
+                            break;
+                        }
+                    }
+                }
 
                 if (startDateStr != null && endDateStr != null && !startDateStr.isEmpty() && !endDateStr.isEmpty()) {
                     try {
                         SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd");
                         Date startDate = sdf.parse(startDateStr);
-                        Date endDate = sdf.parse(endDateStr);
+                        // end date is valid through the whole end day
+                        Date endDate = new Date(sdf.parse(endDateStr).getTime() + day - 1);
                         Date now = new Date();
-                        long day = 1000L * 60 * 60 * 24;
 
                         if (now.before(startDate)) {
                             studentData.put("status", "upcoming");
@@ -306,7 +368,7 @@ public class UserController {
                             studentData.put("status", "expired");
                             studentData.put("daysRemaining", 0);
                         } else {
-                            long daysRemaining = (endDate.getTime() - now.getTime()) / day;
+                            long daysRemaining = (endDate.getTime() - now.getTime() + day - 1) / day;
                             studentData.put("daysRemaining", daysRemaining);
                             studentData.put("status", daysRemaining <= 7 ? "expiring" : "active");
                         }
@@ -349,7 +411,7 @@ public class UserController {
 
             hashStudentPassword(studentData);
 
-            studentData.put("createdAt", new Date().toString());
+            studentData.put("createdAt", Instant.now().toString());
             studentData.put("updatedAt", new Date().toString());
 
             if (!studentData.containsKey("_class")) {
@@ -401,6 +463,7 @@ public class UserController {
 
             studentData.remove("_id");
             studentData.remove("id");
+            studentData.remove("createdAt");   // the "added" time can never be edited
             studentData.put("updatedAt", new Date().toString());
 
             org.springframework.data.mongodb.core.query.Update update =
@@ -433,11 +496,13 @@ public class UserController {
             Document student = mongoTemplate.findOne(query, Document.class, "studentUserDetail");
 
             if (student != null) {
+                Instant createdInstant = createdAtOf(student);   // read while _id is still an ObjectId
                 if (student.get("_id") instanceof ObjectId) {
                     String idStr = ((ObjectId) student.get("_id")).toString();
                     student.put("_id", idStr);
                     student.put("id", idStr);
                 }
+                if (createdInstant != null) student.put("createdAt", createdInstant.toString());
                 response.put("status", "pass");
                 response.put("data", student);
             } else {
@@ -453,29 +518,47 @@ public class UserController {
         return ResponseEntity.ok(response);
     }
 
+    // Main Admin (full access): can delete any student at any time.
+    // Everyone else with access: only within 24h of the student being added, then it is frozen.
     @DeleteMapping("/deleteStudent/{id:.+}")
-    public ResponseEntity<?> deleteStudent(@PathVariable("id") String id) {
+    public ResponseEntity<?> deleteStudent(@PathVariable("id") String id, HttpSession session) {
         Map<String, Object> response = new HashMap<>();
 
         try {
             MongoTemplate mongoTemplate = new MongoTemplate(mongoClient, "studentUsers");
-            boolean deleted = false;
 
-            try {
-                Query queryById = new Query(Criteria.where("_id").is(new ObjectId(id)));
-                DeleteResult result = mongoTemplate.remove(queryById, "studentUserDetail");
-                deleted = result.getDeletedCount() > 0;
-            } catch (Exception e) {
-                // not a valid ObjectId -> try email below
+            // find the student (by id, or by email as before)
+            Document student = null;
+            if (ObjectId.isValid(id)) {
+                student = mongoTemplate.findOne(
+                        new Query(Criteria.where("_id").is(new ObjectId(id))), Document.class, "studentUserDetail");
+            }
+            if (student == null) {
+                student = mongoTemplate.findOne(
+                        new Query(Criteria.where("email").is(id)), Document.class, "studentUserDetail");
+            }
+            if (student == null) {
+                response.put("status", "failed");
+                response.put("message", "Student not found");
+                return ResponseEntity.ok(response);
             }
 
-            if (!deleted) {
-                Query queryByEmail = new Query(Criteria.where("email").is(id));
-                DeleteResult result = mongoTemplate.remove(queryByEmail, "studentUserDetail");
-                deleted = result.getDeletedCount() > 0;
+            if (!isFullAdmin(session)) {
+                Instant created = createdAtOf(student);
+                boolean windowOpen = created != null
+                        && Instant.now().isBefore(created.plusMillis(DELETE_WINDOW_MS));
+                if (!windowOpen) {
+                    response.put("status", "forbidden");
+                    response.put("message",
+                            "The 24-hour delete window is over. Please contact the Main Admin to delete this student.");
+                    return ResponseEntity.status(403).body(response);
+                }
             }
 
-            if (deleted) {
+            DeleteResult result = mongoTemplate.remove(
+                    new Query(Criteria.where("_id").is(student.get("_id"))), "studentUserDetail");
+
+            if (result.getDeletedCount() > 0) {
                 response.put("status", "pass");
                 response.put("message", "Student deleted successfully");
             } else {
@@ -1207,6 +1290,23 @@ public class UserController {
     //  HELPERS
     // =====================================================================
 
+    /** Non-main users may delete a student only this long after it was added. */
+    private static final long DELETE_WINDOW_MS = 24L * 60 * 60 * 1000;
+
+    /** When the student was added: taken from the Mongo _id (works for old students too). */
+    private Instant createdAtOf(Document doc) {
+        Object id = doc.get("_id");
+        if (id instanceof ObjectId) {
+            return ((ObjectId) id).getDate().toInstant();
+        }
+        try {
+            Object c = doc.get("createdAt");
+            return c == null ? null : Instant.parse(c.toString());
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private ResponseEntity<?> errorResponse(Exception e) {
         Map<String, String> error = new HashMap<>();
         error.put("status", "error");
@@ -1235,6 +1335,17 @@ public class UserController {
             }
         }
         return 0;
+    }
+
+    // "29499", "₹29,499", 29499, 29499.0 -> 29499.0
+    private double toAmount(Object o) {
+        if (o == null) return 0;
+        if (o instanceof Number) return ((Number) o).doubleValue();
+        try {
+            return Double.parseDouble(o.toString().replaceAll("[^0-9.]", ""));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     private List<Map<String, Object>> buildSessionList(List<Document> sessions, boolean includeClass) {
