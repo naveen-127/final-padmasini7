@@ -83,6 +83,13 @@
 			<version>1.3.30</version>
 		</dependency>
 
+		<!-- NEW: reads Excel (.xlsx) files for the question import -->
+		<dependency>
+			<groupId>org.apache.poi</groupId>
+			<artifactId>poi-ooxml</artifactId>
+			<version>5.2.5</version>
+		</dependency>
+
 	</dependencies>
 
 	<build>
